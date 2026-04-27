@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+venv/
+.env
+
+logs/events.jsonl
+logs/analysis.json
+logs/geo_cache.json
+logs/honeypot.log
+
+.DS_Store
+.vscode/

@@ -1,0 +1,65 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────
+#  HoneyShield — Docker Compose
+#  Usage:
+#    docker compose up -d          # start everything
+#    docker compose logs -f        # follow logs
+#    docker compose down           # stop
+# ─────────────────────────────────────────────
+
+services:
+
+  # ── Honeypot ──────────────────────────────
+  honeypot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: honeyshield-honeypot
+    restart: unless-stopped
+    ports:
+      - "2222:22"    # SSH honeypot  (host:container)
+      - "8080:80"    # HTTP honeypot
+      - "2121:21"    # FTP honeypot
+    volumes:
+      - ./logs:/app/logs
+    environment:
+      - PYTHONUNBUFFERED=1
+    command: python honeypot.py
+    networks:
+      - honeynet
+
+  # ── Analyzer (runs every 60s) ─────────────
+  analyzer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: honeyshield-analyzer
+    restart: unless-stopped
+    volumes:
+      - ./logs:/app/logs
+    depends_on:
+      - honeypot
+    command: python analyzer.py watch 60
+    networks:
+      - honeynet
+
+  # ── Dashboard (static file server) ────────
+  dashboard:
+    image: nginx:alpine
+    container_name: honeyshield-dashboard
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    volumes:
+      - ./dashboard.html:/usr/share/nginx/html/index.html:ro
+      - ./logs:/usr/share/nginx/html/logs:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - analyzer
+    networks:
+      - honeynet
+
+networks:
+  honeynet:
+    driver: bridge

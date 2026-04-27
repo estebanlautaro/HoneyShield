@@ -1,0 +1,736 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>HoneyShield — Threat Intelligence Dashboard</title>
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Syne:wght@400;700;800&display=swap" rel="stylesheet"/>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
+
+<style>
+  :root {
+    --bg:       #080c10;
+    --panel:    #0d1318;
+    --border:   #1a2530;
+    --accent:   #00ffc3;
+    --accent2:  #ff4d6d;
+    --accent3:  #4d9fff;
+    --text:     #cde4f0;
+    --muted:    #4a6070;
+    --glow:     0 0 18px rgba(0,255,195,.25);
+    --glow2:    0 0 18px rgba(255,77,109,.25);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 13px;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* Scanline overlay */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 2px,
+      rgba(0,0,0,.08) 2px,
+      rgba(0,0,0,.08) 4px
+    );
+    pointer-events: none;
+    z-index: 9999;
+  }
+
+  /* Grid noise */
+  body::after {
+    content: '';
+    position: fixed; inset: 0;
+    background-image:
+      linear-gradient(rgba(0,255,195,.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(0,255,195,.03) 1px, transparent 1px);
+    background-size: 40px 40px;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  /* ── Header ── */
+  header {
+    position: relative; z-index: 10;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 16px 28px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(13,19,24,.95);
+    backdrop-filter: blur(8px);
+  }
+
+  .logo {
+    display: flex; align-items: center; gap: 14px;
+  }
+
+  .logo-icon {
+    width: 36px; height: 36px;
+    background: var(--accent);
+    clip-path: polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%);
+    display: flex; align-items: center; justify-content: center;
+    animation: pulse-hex 3s ease-in-out infinite;
+    position: relative;
+  }
+
+  @keyframes pulse-hex {
+    0%,100% { box-shadow: 0 0 8px var(--accent), 0 0 20px rgba(0,255,195,.4); }
+    50%      { box-shadow: 0 0 20px var(--accent), 0 0 50px rgba(0,255,195,.6); }
+  }
+
+  .logo h1 {
+    font-family: 'Syne', sans-serif;
+    font-weight: 800;
+    font-size: 20px;
+    letter-spacing: 2px;
+    color: #fff;
+  }
+
+  .logo h1 span { color: var(--accent); }
+
+  .logo p {
+    font-size: 10px;
+    color: var(--muted);
+    letter-spacing: 3px;
+    text-transform: uppercase;
+  }
+
+  .header-right {
+    display: flex; align-items: center; gap: 24px;
+  }
+
+  .status-dot {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 11px; color: var(--accent);
+  }
+
+  .dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: blink 1.2s ease-in-out infinite;
+  }
+
+  @keyframes blink {
+    0%,100% { opacity: 1; box-shadow: 0 0 6px var(--accent); }
+    50%      { opacity: .3; box-shadow: none; }
+  }
+
+  #clock {
+    font-size: 14px;
+    color: var(--muted);
+    letter-spacing: 2px;
+  }
+
+  /* ── Layout ── */
+  main {
+    position: relative; z-index: 1;
+    padding: 20px 24px;
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr 1fr;
+    grid-template-rows: auto;
+    gap: 16px;
+  }
+
+  /* ── Panel ── */
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 16px;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .panel::before {
+    content: '';
+    position: absolute; top: 0; left: 0; right: 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    opacity: .6;
+  }
+
+  .panel.red::before  { background: linear-gradient(90deg, transparent, var(--accent2), transparent); }
+  .panel.blue::before { background: linear-gradient(90deg, transparent, var(--accent3), transparent); }
+
+  .panel-title {
+    font-family: 'Syne', sans-serif;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 3px;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 12px;
+    display: flex; align-items: center; gap: 8px;
+  }
+
+  .panel-title::before {
+    content: '';
+    display: inline-block;
+    width: 4px; height: 4px;
+    background: var(--accent);
+    border-radius: 50%;
+  }
+
+  .panel.red .panel-title::before  { background: var(--accent2); }
+  .panel.blue .panel-title::before { background: var(--accent3); }
+
+  /* ── Stat Cards ── */
+  .stat-card {
+    grid-column: span 1;
+  }
+
+  .stat-value {
+    font-family: 'Syne', sans-serif;
+    font-size: 42px;
+    font-weight: 800;
+    line-height: 1;
+    color: var(--accent);
+    transition: all .5s;
+  }
+
+  .panel.red .stat-value  { color: var(--accent2); }
+  .panel.blue .stat-value { color: var(--accent3); }
+  .panel.gold .stat-value { color: #ffd700; }
+  .panel.gold::before     { background: linear-gradient(90deg, transparent, #ffd700, transparent); }
+
+  .stat-sub {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 6px;
+    letter-spacing: 1px;
+  }
+
+  /* ── Map ── */
+  .map-panel {
+    grid-column: span 3;
+    grid-row: span 2;
+    height: 420px;
+  }
+
+  #map {
+    height: calc(100% - 32px);
+    border-radius: 2px;
+    background: #060a0d !important;
+  }
+
+  /* ── Charts ── */
+  .chart-panel {
+    grid-column: span 2;
+  }
+
+  .chart-panel canvas {
+    max-height: 200px;
+  }
+
+  .full-width {
+    grid-column: span 4;
+  }
+
+  .half-width {
+    grid-column: span 2;
+  }
+
+  /* ── Feed ── */
+  .feed {
+    grid-column: span 1;
+    grid-row: span 2;
+    height: 420px;
+  }
+
+  .feed-list {
+    height: calc(100% - 32px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+
+  .feed-item {
+    padding: 8px 0;
+    border-bottom: 1px solid rgba(26,37,48,.6);
+    animation: fadeSlide .4s ease;
+    line-height: 1.6;
+  }
+
+  @keyframes fadeSlide {
+    from { opacity: 0; transform: translateX(-8px); }
+    to   { opacity: 1; transform: translateX(0); }
+  }
+
+  .feed-proto {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 2px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1px;
+  }
+
+  .proto-SSH  { background: rgba(0,255,195,.15); color: var(--accent); border: 1px solid rgba(0,255,195,.3); }
+  .proto-HTTP { background: rgba(77,159,255,.15); color: var(--accent3); border: 1px solid rgba(77,159,255,.3); }
+  .proto-FTP  { background: rgba(255,77,109,.15); color: var(--accent2); border: 1px solid rgba(255,77,109,.3); }
+
+  .feed-ip   { color: #fff; font-weight: bold; }
+  .feed-cred { color: var(--muted); font-size: 11px; }
+  .feed-time { color: var(--muted); font-size: 10px; float: right; }
+
+  /* ── Bar Lists ── */
+  .bar-list { display: flex; flex-direction: column; gap: 7px; }
+
+  .bar-item {
+    display: grid;
+    grid-template-columns: 130px 1fr 40px;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .bar-label { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar-track { height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; }
+  .bar-fill  { height: 100%; border-radius: 3px; background: var(--accent); transition: width .8s ease; }
+  .panel.red .bar-fill  { background: var(--accent2); }
+  .panel.blue .bar-fill { background: var(--accent3); }
+  .bar-count { color: var(--muted); text-align: right; font-size: 11px; }
+
+  /* ── Alerts ── */
+  .alert-badge {
+    position: absolute; top: 10px; right: 12px;
+    background: var(--accent2);
+    color: #fff;
+    font-size: 9px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 2px;
+    letter-spacing: 1px;
+    animation: pulse-badge 2s ease infinite;
+  }
+
+  @keyframes pulse-badge {
+    0%,100% { opacity: 1; }
+    50%      { opacity: .5; }
+  }
+
+  /* ── Scrollbar ── */
+  ::-webkit-scrollbar { width: 4px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+  /* ── Responsive ── */
+  @media (max-width: 1100px) {
+    main { grid-template-columns: 1fr 1fr; }
+    .map-panel, .feed, .full-width { grid-column: span 2; }
+    .chart-panel { grid-column: span 1; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Header -->
+<header>
+  <div class="logo">
+    <div class="logo-icon"></div>
+    <div>
+      <h1>HONEY<span>SHIELD</span></h1>
+      <p>Threat Intelligence Platform</p>
+    </div>
+  </div>
+  <div class="header-right">
+    <div class="status-dot"><div class="dot"></div> LIVE MONITORING</div>
+    <div id="clock"></div>
+  </div>
+</header>
+
+<!-- Main Grid -->
+<main id="grid">
+
+  <!-- Stat cards -->
+  <div class="panel stat-card red" id="card-total">
+    <div class="panel-title">Total Attacks</div>
+    <div class="stat-value" id="total-attacks">—</div>
+    <div class="stat-sub" id="attacks-rate">loading…</div>
+  </div>
+
+  <div class="panel stat-card" id="card-ips">
+    <div class="panel-title">Unique IPs</div>
+    <div class="stat-value" id="unique-ips">—</div>
+    <div class="stat-sub">distinct sources</div>
+  </div>
+
+  <div class="panel stat-card blue">
+    <div class="panel-title">Countries</div>
+    <div class="stat-value" id="countries-count">—</div>
+    <div class="stat-sub">attack origins</div>
+  </div>
+
+  <div class="panel stat-card gold">
+    <div class="panel-title">Protocols</div>
+    <div class="stat-value" id="protocols-count">3</div>
+    <div class="stat-sub">SSH · HTTP · FTP</div>
+  </div>
+
+  <!-- Map -->
+  <div class="panel map-panel">
+    <div class="panel-title">Global Attack Map</div>
+    <div id="map"></div>
+  </div>
+
+  <!-- Live feed -->
+  <div class="panel feed">
+    <div class="panel-title">Live Event Feed</div>
+    <div class="alert-badge">LIVE</div>
+    <div class="feed-list" id="feed-list"></div>
+  </div>
+
+  <!-- Timeline chart -->
+  <div class="panel chart-panel full-width">
+    <div class="panel-title">Attack Timeline — Last 24 Hours</div>
+    <canvas id="timeline-chart"></canvas>
+  </div>
+
+  <!-- Protocol donut -->
+  <div class="panel chart-panel half-width">
+    <div class="panel-title">Protocol Breakdown</div>
+    <canvas id="proto-chart"></canvas>
+  </div>
+
+  <!-- Hourly heatmap -->
+  <div class="panel chart-panel half-width">
+    <div class="panel-title">Hourly Distribution</div>
+    <canvas id="hourly-chart"></canvas>
+  </div>
+
+  <!-- Top IPs -->
+  <div class="panel red half-width">
+    <div class="panel-title">Top Attacker IPs</div>
+    <div class="bar-list" id="top-ips"></div>
+  </div>
+
+  <!-- Top Countries -->
+  <div class="panel blue half-width">
+    <div class="panel-title">Top Origin Countries</div>
+    <div class="bar-list" id="top-countries"></div>
+  </div>
+
+  <!-- Top usernames -->
+  <div class="panel half-width">
+    <div class="panel-title">Most Tried Usernames</div>
+    <div class="bar-list" id="top-usernames"></div>
+  </div>
+
+  <!-- Top passwords -->
+  <div class="panel red half-width">
+    <div class="panel-title">Most Tried Passwords</div>
+    <div class="bar-list" id="top-passwords"></div>
+  </div>
+
+</main>
+
+<script>
+// ── Clock ────────────────────────────────────────────────────────────────────
+function updateClock() {
+  document.getElementById('clock').textContent =
+    new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+}
+setInterval(updateClock, 1000);
+updateClock();
+
+// ── Leaflet Map ───────────────────────────────────────────────────────────────
+const map = L.map('map', { zoomControl: false, attributionControl: false }).setView([20, 0], 2);
+
+L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+  maxZoom: 18,
+}).addTo(map);
+
+L.control.attribution({ prefix: false }).addTo(map);
+
+function addMapPoints(points) {
+  points.forEach(p => {
+    const color = p.protocol === 'SSH' ? '#00ffc3' : p.protocol === 'HTTP' ? '#4d9fff' : '#ff4d6d';
+    const radius = Math.min(4 + Math.log2(p.count + 1) * 3, 20);
+
+    L.circleMarker([p.lat, p.lon], {
+      radius,
+      fillColor: color,
+      color: color,
+      weight: 1,
+      opacity: .9,
+      fillOpacity: .35,
+    }).bindPopup(`
+      <div style="font-family:monospace;font-size:12px;line-height:1.8">
+        <strong style="color:${color}">${p.ip}</strong><br>
+        📍 ${p.city}, ${p.country}<br>
+        🔗 ${p.protocol} · ${p.count} attempts
+      </div>
+    `).addTo(map);
+  });
+}
+
+// ── Charts ────────────────────────────────────────────────────────────────────
+const chartDefaults = {
+  color: '#cde4f0',
+  font: { family: "'Share Tech Mono', monospace", size: 11 },
+};
+Chart.defaults.color = chartDefaults.color;
+Chart.defaults.font  = chartDefaults.font;
+
+let timelineChart, protoChart, hourlyChart;
+
+function initCharts(data) {
+  const gridColor = 'rgba(26,37,48,.8)';
+  const tickColor = '#4a6070';
+
+  // Timeline
+  const tCtx = document.getElementById('timeline-chart').getContext('2d');
+  const gradient = tCtx.createLinearGradient(0, 0, 0, 180);
+  gradient.addColorStop(0, 'rgba(0,255,195,.3)');
+  gradient.addColorStop(1, 'rgba(0,255,195,.0)');
+
+  timelineChart = new Chart(tCtx, {
+    type: 'line',
+    data: {
+      labels: data.timeline_24h.map(d => d.time),
+      datasets: [{
+        data: data.timeline_24h.map(d => d.count),
+        borderColor: '#00ffc3',
+        backgroundColor: gradient,
+        borderWidth: 2,
+        pointRadius: 3,
+        pointBackgroundColor: '#00ffc3',
+        fill: true,
+        tension: .4,
+      }]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: true,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { color: gridColor }, ticks: { color: tickColor, maxTicksLimit: 12 } },
+        y: { grid: { color: gridColor }, ticks: { color: tickColor } },
+      }
+    }
+  });
+
+  // Protocol donut
+  const protocols = data.protocol_breakdown;
+  const protoColors = { SSH: '#00ffc3', HTTP: '#4d9fff', FTP: '#ff4d6d' };
+  protoChart = new Chart(document.getElementById('proto-chart'), {
+    type: 'doughnut',
+    data: {
+      labels: Object.keys(protocols),
+      datasets: [{
+        data: Object.values(protocols),
+        backgroundColor: Object.keys(protocols).map(k => protoColors[k] || '#888'),
+        borderColor: '#0d1318',
+        borderWidth: 3,
+      }]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: true,
+      plugins: {
+        legend: { position: 'right', labels: { padding: 16, boxWidth: 12 } },
+      },
+      cutout: '65%',
+    }
+  });
+
+  // Hourly bar
+  hourlyChart = new Chart(document.getElementById('hourly-chart'), {
+    type: 'bar',
+    data: {
+      labels: data.hourly_distribution.map(d => d.hour.toString().padStart(2, '0') + 'h'),
+      datasets: [{
+        data: data.hourly_distribution.map(d => d.count),
+        backgroundColor: 'rgba(77,159,255,.5)',
+        borderColor: '#4d9fff',
+        borderWidth: 1,
+        borderRadius: 2,
+      }]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: true,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { color: gridColor }, ticks: { color: tickColor, maxTicksLimit: 8 } },
+        y: { grid: { color: gridColor }, ticks: { color: tickColor } },
+      }
+    }
+  });
+}
+
+// ── Bar Lists ─────────────────────────────────────────────────────────────────
+function renderBarList(containerId, items, keyField, maxCount) {
+  const el = document.getElementById(containerId);
+  el.innerHTML = items.slice(0, 7).map(item => {
+    const label = item[keyField] || '?';
+    const count = item.count || 0;
+    const pct   = maxCount ? (count / maxCount * 100).toFixed(1) : 0;
+    return `
+      <div class="bar-item">
+        <div class="bar-label" title="${label}">${label}</div>
+        <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+        <div class="bar-count">${count}</div>
+      </div>`;
+  }).join('');
+}
+
+// ── Feed ──────────────────────────────────────────────────────────────────────
+function renderFeed(events) {
+  const list = document.getElementById('feed-list');
+  list.innerHTML = events.map(ev => {
+    const time = ev.timestamp ? ev.timestamp.slice(11, 19) : '??:??:??';
+    const cred = ev.username ? `${ev.username}:${ev.password || '?'}` : ev.path || '';
+    return `
+      <div class="feed-item">
+        <span class="feed-time">${time}</span>
+        <span class="feed-proto proto-${ev.protocol}">${ev.protocol}</span>
+        <span class="feed-ip"> ${ev.src_ip}</span><br>
+        <span class="feed-cred">${ev.geo?.country || '?'} · ${cred}</span>
+      </div>`;
+  }).join('');
+}
+
+// ── Counters ──────────────────────────────────────────────────────────────────
+function animateCount(el, target) {
+  const start = parseInt(el.textContent.replace(/\D/g, '')) || 0;
+  const diff  = target - start;
+  const steps = 40;
+  let i = 0;
+  const timer = setInterval(() => {
+    i++;
+    el.textContent = Math.round(start + diff * (i / steps)).toLocaleString();
+    if (i >= steps) { el.textContent = target.toLocaleString(); clearInterval(timer); }
+  }, 20);
+}
+
+// ── Render ────────────────────────────────────────────────────────────────────
+function render(data) {
+  animateCount(document.getElementById('total-attacks'), data.total_attacks);
+  animateCount(document.getElementById('unique-ips'), data.unique_ips);
+  animateCount(document.getElementById('countries-count'), data.countries_count);
+
+  const rate = data.total_attacks > 0
+    ? `~${(data.total_attacks / 24).toFixed(1)} attacks/hour`
+    : 'no data yet';
+  document.getElementById('attacks-rate').textContent = rate;
+
+  addMapPoints(data.map_points || []);
+  renderFeed(data.recent_events || []);
+
+  const maxIp      = data.top_ips[0]?.count || 1;
+  const maxCountry = data.top_countries[0]?.count || 1;
+  const maxUser    = data.top_usernames[0]?.count || 1;
+  const maxPass    = data.top_passwords[0]?.count || 1;
+
+  renderBarList('top-ips',       data.top_ips,       'ip',      maxIp);
+  renderBarList('top-countries', data.top_countries, 'country', maxCountry);
+  renderBarList('top-usernames', data.top_usernames, 'value',   maxUser);
+  renderBarList('top-passwords', data.top_passwords, 'value',   maxPass);
+
+  initCharts(data);
+}
+
+// ── Load Data ─────────────────────────────────────────────────────────────────
+async function loadData() {
+  try {
+    const r = await fetch('logs/analysis.json');
+    if (!r.ok) throw new Error('No data');
+    const data = await r.json();
+    render(data);
+  } catch {
+    // Use built-in demo data if file not found
+    render(getDemoData());
+  }
+}
+
+// ── Demo Data (for standalone preview) ───────────────────────────────────────
+function getDemoData() {
+  const rng = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
+  const now = new Date();
+
+  const ips = [
+    { ip: '185.220.101.47', country: 'Germany',      countryCode: 'DE', city: 'Frankfurt', lat: 50.11, lon: 8.68,   isp: 'Tor Exit Node' },
+    { ip: '103.21.244.0',   country: 'China',        countryCode: 'CN', city: 'Beijing',   lat: 39.90, lon: 116.40, isp: 'Alibaba Cloud' },
+    { ip: '45.33.32.156',   country: 'United States',countryCode: 'US', city: 'New York',  lat: 40.71, lon: -74.00, isp: 'Linode' },
+    { ip: '195.54.161.115', country: 'Russia',       countryCode: 'RU', city: 'Moscow',    lat: 55.75, lon: 37.62,  isp: 'RuNet' },
+    { ip: '193.32.162.15',  country: 'Netherlands',  countryCode: 'NL', city: 'Amsterdam', lat: 52.37, lon: 4.89,   isp: 'DigitalOcean' },
+    { ip: '196.216.2.16',   country: 'South Africa', countryCode: 'ZA', city: 'Joburg',    lat: -26.2, lon: 28.04,  isp: 'TENET' },
+    { ip: '61.177.172.167', country: 'China',        countryCode: 'CN', city: 'Shanghai',  lat: 31.22, lon: 121.46, isp: 'ChinaNet' },
+    { ip: '5.188.206.206',  country: 'Russia',       countryCode: 'RU', city: 'St. Petersburg', lat: 59.93, lon: 30.32, isp: 'Selectel' },
+  ];
+
+  const protos = ['SSH','SSH','SSH','HTTP','FTP'];
+  const creds  = [['root','root'],['admin','admin'],['root','123456'],['pi','raspberry'],['ubuntu','ubuntu'],['admin','password']];
+  const paths  = ['/admin','/wp-login.php','/.env','/phpMyAdmin/','/shell.php'];
+
+  const events = Array.from({length: 50}, (_, i) => {
+    const ip   = ips[i % ips.length];
+    const cred = creds[i % creds.length];
+    const proto= protos[i % protos.length];
+    const ts   = new Date(now - i * 90000).toISOString();
+    return {
+      id: i.toString(16).padStart(8,'0'),
+      timestamp: ts,
+      protocol: proto,
+      src_ip: ip.ip,
+      src_port: 30000 + i,
+      username: cred[0],
+      password: cred[1],
+      path: proto === 'HTTP' ? paths[i % paths.length] : undefined,
+      geo: { country: ip.country, countryCode: ip.countryCode, city: ip.city, lat: ip.lat + (Math.random()-.5)*.5, lon: ip.lon + (Math.random()-.5)*.5, isp: ip.isp },
+    };
+  });
+
+  const timeline = Array.from({length: 24}, (_, h) => ({
+    time: new Date(now - (23-h)*3600000).toISOString().slice(11,16),
+    count: rng(3, 40),
+  }));
+
+  return {
+    generated_at: now.toISOString(),
+    total_attacks: 4823,
+    unique_ips: 312,
+    countries_count: 41,
+    protocol_breakdown: { SSH: 3100, HTTP: 1200, FTP: 523 },
+    top_ips: ips.slice(0,7).map((ip,i) => ({ ip: ip.ip, count: 300 - i*30 })),
+    top_countries: [
+      { country: 'China', count: 1420 }, { country: 'Russia', count: 890 },
+      { country: 'United States', count: 610 }, { country: 'Germany', count: 430 },
+      { country: 'Netherlands', count: 320 }, { country: 'Brazil', count: 280 },
+      { country: 'South Korea', count: 190 },
+    ],
+    top_usernames: [
+      {value:'root',count:1820},{value:'admin',count:930},{value:'ubuntu',count:440},
+      {value:'pi',count:310},{value:'user',count:240},{value:'test',count:190},
+    ],
+    top_passwords: [
+      {value:'123456',count:780},{value:'root',count:650},{value:'admin',count:540},
+      {value:'password',count:380},{value:'raspberry',count:290},{value:'1234',count:220},
+    ],
+    top_creds: [],
+    top_paths: paths.map((p,i) => ({path:p, count:200-i*30})),
+    hourly_distribution: Array.from({length:24}, (_,h) => ({hour:h, count: rng(5,80)})),
+    timeline_24h: timeline,
+    map_points: ips.map((ip,i) => ({
+      ip: ip.ip, lat: ip.lat, lon: ip.lon,
+      country: ip.country, city: ip.city,
+      count: 300 - i*30,
+      protocol: protos[i % protos.length],
+    })),
+    recent_events: events,
+  };
+}
+
+loadData();
+</script>
+</body>
+</html>
