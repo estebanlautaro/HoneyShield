@@ -14,6 +14,12 @@ import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 
+try:
+    import paramiko
+    PARAMIKO_AVAILABLE = True
+except ImportError:
+    PARAMIKO_AVAILABLE = False
+
 # ── Logging ──────────────────────────────────────────────────────────────────
 LOG_DIR = Path("logs")
 LOG_DIR.mkdir(exist_ok=True)
@@ -53,31 +59,100 @@ def build_event(protocol: str, src_ip: str, src_port: int, **kwargs) -> dict:
 
 
 # ── SSH Honeypot ──────────────────────────────────────────────────────────────
-SSH_BANNER = b"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6\r\n"
+SSH_HOST_KEY = None
+
+def get_host_key():
+    """Generate or load a persistent RSA host key."""
+    global SSH_HOST_KEY
+    if SSH_HOST_KEY:
+        return SSH_HOST_KEY
+    key_path = LOG_DIR / "ssh_host_key"
+    if key_path.exists():
+        SSH_HOST_KEY = paramiko.RSAKey(filename=str(key_path))
+    else:
+        SSH_HOST_KEY = paramiko.RSAKey.generate(2048)
+        SSH_HOST_KEY.write_private_key_file(str(key_path))
+        log.info("Generated new SSH host key")
+    return SSH_HOST_KEY
+
+
+class HoneypotSSHServer(paramiko.ServerInterface):
+    """Paramiko server that captures every auth attempt."""
+
+    def __init__(self, src_ip: str, src_port: int):
+        self.src_ip = src_ip
+        self.src_port = src_port
+        self.username = "unknown"
+
+    def check_channel_request(self, kind, chanid):
+        return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+
+    def get_allowed_auths(self, username):
+        return "password,publickey"
+
+    def check_auth_password(self, username: str, password: str):
+        self.username = username
+        event = build_event(
+            "SSH", self.src_ip, self.src_port,
+            username=username,
+            password=password,
+            auth_method="password",
+        )
+        save_event(event)
+        return paramiko.AUTH_FAILED   # always deny — we're a honeypot
+
+    def check_auth_publickey(self, username: str, key):
+        self.username = username
+        event = build_event(
+            "SSH", self.src_ip, self.src_port,
+            username=username,
+            password=None,
+            auth_method="publickey",
+            key_type=key.get_name(),
+            key_fingerprint=key.get_fingerprint().hex(),
+        )
+        save_event(event)
+        return paramiko.AUTH_FAILED
 
 
 def handle_ssh_client(conn: socket.socket, addr: tuple):
     src_ip, src_port = addr
+
+    if not PARAMIKO_AVAILABLE:
+        # Fallback: send banner, log connection, close
+        try:
+            conn.sendall(b"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6\r\n")
+            event = build_event("SSH", src_ip, src_port,
+                                username="unknown", password="unknown",
+                                note="paramiko not installed — install it for full credential capture")
+            save_event(event)
+        except Exception:
+            pass
+        finally:
+            conn.close()
+        return
+
+    transport = None
     try:
-        conn.settimeout(10)
-        conn.sendall(SSH_BANNER)
-        raw = conn.recv(256)
-        # Parse a minimal SSH client banner / key exchange init
-        username, password = "unknown", "unknown"
-        if raw:
-            text = raw.decode(errors="replace")
-            # Very naive credential extraction from raw bytes (real SSH needs paramiko)
-            parts = text.split("\x00")
-            for i, p in enumerate(parts):
-                if p.lower() in ("root", "admin", "ubuntu", "user", "pi"):
-                    username = p
-                if len(p) >= 4 and p.isascii() and p not in username:
-                    password = p
-        event = build_event("SSH", src_ip, src_port, username=username, password=password, raw_sample=raw[:64].hex())
-        save_event(event)
-    except Exception:
+        transport = paramiko.Transport(conn)
+        transport.local_version = "SSH-2.0-OpenSSH_8.9p1"
+        transport.add_server_key(get_host_key())
+        server = HoneypotSSHServer(src_ip, src_port)
+        transport.start_server(server=server)
+        # Wait briefly — attacker may send multiple auth attempts
+        chan = transport.accept(timeout=20)
+        if chan:
+            chan.close()
+    except (paramiko.SSHException, EOFError, ConnectionResetError):
         pass
+    except Exception as e:
+        log.debug(f"[SSH] {src_ip} — {e}")
     finally:
+        if transport:
+            try:
+                transport.close()
+            except Exception:
+                pass
         conn.close()
 
 
